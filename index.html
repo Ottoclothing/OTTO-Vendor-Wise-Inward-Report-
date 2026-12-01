@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PO vs GRC Sourcing Report</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pptxgenjs/3.12.0/pptxgen.bundle.min.js"></script>
+</head><body><main>
+<div class="masthead"><img class="logo-l" src="img/otto-logo.png" alt="OTTO"><h1 class="company">Otto Clothing Pvt Ltd</h1><img class="logo-r" src="img/cb-logo.jpg" alt="C&amp;B"></div>
+<div class="report-title" style="text-align:center;font:700 19px Cambria,Georgia,serif;margin:10px 0">PO vs GRC – Sourcing Status Report</div>
+<header><div class="filters">
+<label>Season <select id="fSeason"></select></label>
+<label>Vendor <select id="fVendor"></select></label>
+<label>Merchandiser <select id="fMer"></select></label>
+<label>WH Head <select id="fWh"></select></label>
+<label>Department <select id="fDep"></select></label>
+<label>Brand <select id="fBrand"></select></label>
+<button class="btn" id="clearFilters" onclick="clr()">Clear</button>
+</div><div id="info" style="font-size:13px;margin-top:6px"></div></header>
+<p class="compare" id="cmp"></p>
+<div id="status" class="status"></div>
+<details id="up" class="drop"><summary><b>Files</b> – data/ folder-ல் இருந்து auto-load ஆகும். வேணும்னா இங்கே manual-ஆ upload பண்ணலாம் (daily GRC)</summary>
+<p><label>Item Master <input type="file" accept=".xlsx,.xls" data-k="im"></label> &nbsp;
+<label>PO <input type="file" accept=".xlsx,.xls" data-k="po"></label> &nbsp;
+<label>GRC <input type="file" accept=".xlsx,.xls" data-k="grc"></label></p></details>
+<div class="tabs" id="tabs"></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"><div class="tools">
+<button class="btn" onclick="location.reload()">⟳ Refresh data</button>
+<button class="btn primary" onclick="xls()">Excel</button>
+<button class="btn primary" onclick="pdf()">PDF (1 page)</button>
+<button class="btn primary" onclick="ppt()">PPT</button></div></div>
+
+<section class="view" id="v-summary"><div class="tiles" id="tiles"></div>
+<div class="sec-title">Vendor wise <small>Top 12 by ordered qty</small></div><div id="t-sv"></div>
+<div class="sec-title">Department wise <small>Top 8 by ordered qty</small></div><div id="t-sd"></div>
+<p class="note" style="font-size:11px;color:var(--muted)">Received = GRC receive − return, matched on ORDER_NO. Current run rate = last 7 days ÷ 7. Overdue = pending qty of orders past PO Valid To. On-time = received on/before Valid To. GRC has no design no., so an order's receipts are split across its season/department lines in proportion to ordered qty.</p></section>
+<section class="view" id="v-vendor"><div class="sec-title">Vendor wise – all vendors</div><div id="t-v"></div></section>
+<section class="view" id="v-dept"><div class="sec-title">Department wise → Vendor</div><div id="t-dv"></div>
+<div class="sec-title">Section wise</div><div id="t-sec"></div><div class="sec-title">Brand wise</div><div id="t-br"></div></section>
+<section class="view" id="v-mer"><div class="sec-title">Merchandiser → Vendor</div><div id="t-mv"></div>
+<div class="sec-title">WH Head wise</div><div id="t-wh"></div></section>
+<section class="view" id="v-ord"><div class="sec-title">Order wise <small><input id="q" placeholder="Search order / vendor" oninput="PG.o=1;render()" style="padding:4px 8px;border:1px solid var(--line);border-radius:6px"></small></div><div id="t-o"></div></section>
+<section class="view" id="v-unm"><div class="sec-title">Not in Item Master <small>Add these to Item_master.xlsx, then refresh</small></div>
+<p><button class="btn primary" onclick="unmXls()">Download for Item Master</button></p><div id="t-u"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id),S=v=>v==null?'':String(v).trim(),N=v=>{v=parseFloat(String(v).replace(/,/g,''));return isNaN(v)?0:v};
+const fmt=n=>Math.round(n).toLocaleString('en-IN'),pf=x=>x.toFixed(1)+'%',pct=(a,b)=>b>0?a/b*100:0;
+const esc=s=>S(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function day(v){if(v instanceof Date)return Math.floor((v.getTime()-v.getTimezoneOffset()*6e4+432e5)/864e5);if(typeof v==='number')return Math.floor(v)-25569;if(!v)return null;const d=new Date(v);return isNaN(d)?null:day(d)}
+const dstr=d=>d==null?'-':new Date(d*864e5).toISOString().slice(0,10).split('-').reverse().join('-');
+const key=(a,b,c,d)=>[a,b,c,d].map(S).join('-').toUpperCase();
+const RAW={},TB={},PG={};let BK=[],ORD,maxD=0,F=[],view='summary';const TODAY=day(new Date());
+async function readWB(buf){const wb=XLSX.read(buf,{type:'array',cellDates:true});return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''}).map(r=>{const o={};for(const k in r)o[k.trim().toUpperCase()]=r[k];return o})}
+async function autoload(){try{for(const [k,f] of [['im','Item_master'],['po','PO'],['grc','GRC']]){const r=await fetch('data/'+f+'.xlsx?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw 0;RAW[k]=await readWB(await r.arrayBuffer())}build()}
+catch(e){$('status').textContent='data/ folder-ல் இருந்து files load ஆகல (index.html-ஐ நேரடியா file-ஆ திறந்தா இப்படி வரும்). மேலே Files-ல் 3 ஃபைலையும் upload பண்ணுங்க, அல்லது GitHub Pages / web server-ல் திறங்க.';$('up').open=true}}
+document.querySelectorAll('#up input').forEach(i=>i.onchange=async()=>{RAW[i.dataset.k]=await readWB(await i.files[0].arrayBuffer());if(RAW.im&&RAW.po&&RAW.grc)build()});
+
+function build(){
+ const IM=new Map();RAW.im.forEach(r=>IM.set(key(r.DIVISION,r.SECTION,r.DEPT,r.BRAND),r));
+ BK=[];const ord=new Map();
+ function addB(o,season,dv,sc,dp,br,q){const ik=key(dv,sc,dp,br),k=season+'|'+ik;let b=o.bk.get(k);
+  if(!b){const m=IM.get(ik),u='Unmapped';b={o,season,ik,div:S(dv),sec:S(sc),dep:S(dp),brand:S(br),mapped:!!m,rsec:m?S(m['REV SEC']):u,rdep:m?S(m['REV DEPT']):u,rbrand:m?S(m['REV BRAND']):u,mer:m?S(m.MERCHANDISER):u,wh:m?S(m['WH HEAD']):u,ord:0,rec:0,gross:0,gdue:0,ret:0,ont:0,l7:0,p7:0,first:null,last:null,share:0,ev:[]};o.bk.set(k,b);BK.push(b)}
+  b.ord+=q;return b}
+ RAW.po.forEach(r=>{const no=S(r.ORDER_NO);if(!no)return;let o=ord.get(no);
+  if(!o){o={no,vendor:S(r.SUPPLIER_NAME),od:day(r.ORDER_DATE),due:null,tot:0,bk:new Map(),noPO:false,ev:[]};ord.set(no,o)}
+  const vd=day(r['VALID TO']);if(vd!=null&&(o.due==null||vd>o.due))o.due=vd;
+  const q=N(r.ORDER_QUANTITY);o.tot+=q;addB(o,S(r.DESIGN).slice(0,2).toUpperCase()||'NA',r.DIVISION,r.SECTION,r.DEPARTMENT,r.BRAND,q)});
+ maxD=0;
+ RAW.grc.forEach(r=>{const no=S(r.ORDER_NO),d=day(r.ENTRY_DATE);if(d==null)return;let q=N(r.ENTRY_QTY);if(/return/i.test(S(r.ENTRYTYPE))&&q>0)q=-q;maxD=Math.max(maxD,d);
+  let o=ord.get(no);
+  if(!o){o={no,vendor:S(r['CUSTOMER NAME']),od:day(r.ORDER_DATE),due:null,tot:0,bk:new Map(),noPO:true,ev:[]};ord.set(no,o)}
+  if(o.noPO)addB(o,'NA',r.DIVISION,r.SECTION,r.DEPARTMENT,r.CATEGORY5,0).ev.push({d,q});else o.ev.push({d,q})});
+ const apply=(b,d,q,due)=>{b.rec+=q;if(q<0)b.ret-=q;else{b.gross+=q;if(due!=null){b.gdue+=q;if(d<=due)b.ont+=q}}
+  if(d>maxD-7)b.l7+=q;else if(d>maxD-14)b.p7+=q;if(b.first==null||d<b.first)b.first=d;if(b.last==null||d>b.last)b.last=d};
+ ord.forEach(o=>{const bs=[...o.bk.values()];
+  if(o.noPO)bs.forEach(b=>b.ev.forEach(e=>apply(b,e.d,e.q,null)));
+  else{bs.forEach(b=>b.share=o.tot>0?b.ord/o.tot:1/bs.length);o.ev.forEach(e=>bs.forEach(b=>apply(b,e.d,e.q*b.share,o.due)))}});
+ ORD=ord;
+ const opt=(id,all,arr)=>{$(id).innerHTML=`<option value="">${all}</option>`+[...new Set(arr)].sort().map(x=>`<option>${esc(x)}</option>`).join('')};
+ opt('fSeason','All Seasons',BK.map(b=>b.season));opt('fVendor','All Vendors',BK.map(b=>b.o.vendor));opt('fMer','All',BK.map(b=>b.mer));
+ opt('fWh','All',BK.map(b=>b.wh));opt('fDep','All',BK.map(b=>b.rdep));opt('fBrand','All',BK.map(b=>b.rbrand));
+ const nopo=[...ord.values()].filter(o=>o.noPO),unm=new Set(BK.filter(b=>!b.mapped).map(b=>b.ik));
+ const msg=[];if(nopo.length)msg.push(`${nopo.length} GRC orders-க்கு இந்த PO ஃபைலில் PO இல்ல (பழைய PO இருக்கலாம்) – Season "NA"-ன் கீழ் காட்டப்படும்.`);
+ if(unm.size)msg.push(`${unm.size} Division-Section-Dept-Brand combination Item Master-ல் இல்ல – "Not in Item Master" tab பாருங்க.`);
+ $('status').innerHTML=msg.join('<br>');render()}
+['fSeason','fVendor','fMer','fWh','fDep','fBrand'].forEach(id=>$(id).onchange=()=>{for(const k in PG)PG[k]=1;render()});
+function clr(){['fSeason','fVendor','fMer','fWh','fDep','fBrand'].forEach(id=>$(id).value='');render()}
+const pass=b=>(!$('fSeason').value||b.season===$('fSeason').value)&&(!$('fVendor').value||b.o.vendor===$('fVendor').value)&&(!$('fMer').value||b.mer===$('fMer').value)&&(!$('fWh').value||b.wh===$('fWh').value)&&(!$('fDep').value||b.rdep===$('fDep').value)&&(!$('fBrand').value||b.rbrand===$('fBrand').value);
+
+function agg(list,kf){const m=new Map();list.forEach(b=>{const k=kf(b);let a=m.get(k);if(!a)m.set(k,a={k,b,o:b.o,ord:0,rec:0,ret:0,gross:0,gdue:0,ont:0,l7:0,p7:0,over:0,first:null,last:null,orders:new Set()});
+ a.ord+=b.ord;a.rec+=b.rec;a.ret+=b.ret;a.gross+=b.gross;a.gdue+=b.gdue;a.ont+=b.ont;a.l7+=b.l7;a.p7+=b.p7;
+ if(b.o.due!=null&&b.o.due<TODAY)a.over+=Math.max(0,b.ord-b.rec);
+ if(b.first!=null&&(a.first==null||b.first<a.first))a.first=b.first;if(b.last!=null&&(a.last==null||b.last>a.last))a.last=b.last;a.orders.add(b.o.no)});return[...m.values()]}
+const tot=l=>agg(l,()=>'Total')[0]||{k:'Total',ord:0,rec:0,ret:0,gross:0,gdue:0,ont:0,l7:0,p7:0,over:0,first:null,orders:new Set()};
+const M=a=>{const pend=Math.max(0,a.ord-a.rec),days=a.first==null?0:maxD-a.first+1,cur=a.l7/7;return{pend,fill:pct(a.rec,a.ord),avg:days?a.rec/days:0,cur,tr:a.p7>0?(a.l7-a.p7)/a.p7*100:null,ont:a.gdue>0?a.ont/a.gdue*100:null,eta:cur>0?Math.ceil(pend/cur):null}};
+const arrow=t=>t==null?'':t>=0?` <span style="color:var(--good)">▲${t.toFixed(0)}%</span>`:` <span style="color:var(--bad)">▼${Math.abs(t).toFixed(0)}%</span>`;
+const COLS=(h,nm)=>[{h,f:nm||(r=>esc(r.k))},{h:'Orders',n:1,f:r=>r.orders.size},{h:'Ordered',n:1,f:r=>fmt(r.ord)},{h:'Received',n:1,f:r=>fmt(r.rec)},{h:'Pending',n:1,f:r=>fmt(M(r).pend)},
+ {h:'Fill %',n:1,f:r=>`${pf(M(r).fill)}<div class="bar"><i style="width:${Math.min(100,M(r).fill)}%"></i></div>`},
+ {h:'Overdue',n:1,f:r=>r.over>0?`<span style="color:var(--bad)">${fmt(r.over)}</span>`:'-'},{h:'Returns',n:1,f:r=>r.ret?fmt(r.ret):'-'},
+ {h:'On-time',n:1,f:r=>M(r).ont==null?'-':pf(M(r).ont)},{h:'Avg/day',n:1,f:r=>fmt(M(r).avg)},{h:'Current/day (7d)',n:1,f:r=>fmt(M(r).cur)+arrow(M(r).tr)},{h:'Days to finish',n:1,f:r=>M(r).eta==null?'-':M(r).eta}];
+function tbl(id,cols,rows,size,t){TB[id]={cols,rows,size:size||15,t};PG[id]=Math.min(PG[id]||1,Math.max(1,Math.ceil(rows.length/(size||15))));draw(id)}
+function draw(id){const t=TB[id],p=PG[id],n=Math.max(1,Math.ceil(t.rows.length/t.size)),rs=t.rows.slice((p-1)*t.size,p*t.size);
+ const tr=(r,c)=>`<tr class="${c||r._c||''}">`+t.cols.map(x=>`<td class="${x.n?'num':''}">${x.f(r)}</td>`).join('')+'</tr>';
+ let h='<div class="tbl-wrap"><table><thead><tr>'+t.cols.map(x=>`<th class="${x.n?'num':''}">${x.h}</th>`).join('')+'</tr></thead><tbody>'+rs.map(r=>tr(r)).join('')+(t.t?tr(t.t,'total'):'')+'</tbody></table></div>';
+ if(n>1){h+=`<div class="pager"><span class="info">Page ${p} of ${n} · ${t.rows.length} rows</span><button ${p<2?'disabled':''} onclick="pg('${id}',${p-1})">Previous</button>`;
+  for(let i=Math.max(1,p-2);i<=Math.min(n,p+2);i++)h+=`<button class="${i===p?'on':''}" onclick="pg('${id}',${i})">${i}</button>`;h+=`<button ${p>=n?'disabled':''} onclick="pg('${id}',${p+1})">Next</button></div>`}
+ $('t-'+id).innerHTML=h}
+function pg(id,p){PG[id]=p;draw(id)}
+const byOrd=(a,b)=>b.ord-a.ord||b.rec-a.rec;
+function grouped(id,kf,h){const rows=[];agg(F,kf).sort(byOrd).forEach(g=>{rows.push({...g,_c:'sub',name:'<b>'+esc(g.k)+'</b>'});agg(F.filter(b=>kf(b)===g.k),b=>b.o.vendor).sort(byOrd).forEach(v=>rows.push({...v,name:'&nbsp;&nbsp;&nbsp;'+esc(v.k)}))});tbl(id,COLS(h,r=>r.name),rows,9999,tot(F))}
+
+function render(){
+ if(!BK.length)return;F=BK.filter(pass);const T=tot(F),m=M(T);
+ $('info').innerHTML=`<b>GRC up to:</b> ${dstr(maxD)} &nbsp;|&nbsp; <b>Orders:</b> ${T.orders.size} &nbsp;|&nbsp; <b>Season:</b> ${$('fSeason').value||'All'} &nbsp;|&nbsp; <b>Report date:</b> ${dstr(TODAY)}`;
+ $('cmp').textContent=`Current run rate = last 7 days (${dstr(maxD-6)} to ${dstr(maxD)}) compared with the previous 7 days`;
+ const tile=(k,v,s)=>`<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+ $('tiles').innerHTML=tile('PO Ordered',fmt(T.ord),T.orders.size+' orders')+tile('Received (net)',fmt(T.rec),'Returns '+fmt(T.ret))+tile('Pending',fmt(m.pend),'Overdue '+fmt(T.over))+tile('Fill %',pf(m.fill),'received ÷ ordered')+
+  tile('On-time %',m.ont==null?'-':pf(m.ont),'vs PO Valid To')+tile('Avg run rate',fmt(m.avg)+' /day','since first GRC')+tile('Current run rate',fmt(m.cur)+' /day',(m.tr==null?'':(m.tr>=0?'▲ +':'▼ ')+m.tr.toFixed(1)+'% vs prev 7d'))+tile('Days to finish',m.eta==null?'-':m.eta,'pending ÷ current rate');
+ const top=(l,kf,n)=>{const a=agg(l,kf).sort(byOrd);if(a.length<=n)return a;const rest=tot(a.slice(n).flatMap(x=>l.filter(b=>kf(b)===x.k)));rest.k='Others ('+(a.length-n)+')';return a.slice(0,n).concat(rest)};
+ tbl('sv',COLS('Vendor'),top(F,b=>b.o.vendor,12),99,T);tbl('sd',COLS('Department'),top(F,b=>b.rdep,8),99,T);
+ tbl('v',COLS('Vendor'),agg(F,b=>b.o.vendor).sort(byOrd),15,T);
+ grouped('dv',b=>b.rdep,'Department / Vendor');tbl('sec',COLS('Section'),agg(F,b=>b.rsec).sort(byOrd),99,T);tbl('br',COLS('Brand'),agg(F,b=>b.rbrand).sort(byOrd),99,T);
+ grouped('mv',b=>b.mer,'Merchandiser / Vendor');tbl('wh',COLS('WH Head'),agg(F,b=>b.wh).sort(byOrd),99,T);
+ const q=$('q').value.toLowerCase(),os=agg(F,b=>b.o.no).filter(r=>!q||(r.k+r.o.vendor).toLowerCase().includes(q)).sort((a,b)=>(b.last||0)-(a.last||0));
+ const st=r=>{const p=M(r).pend;return r.o.noPO?'<span class="pill muted">No PO</span>':r.ord>0&&p<=r.ord*.02?'<span class="pill good">Complete</span>':r.over>0?'<span class="pill bad">Overdue</span>':r.rec<=0?'<span class="pill muted">Not started</span>':'<span class="pill warn">In progress</span>'};
+ tbl('o',[{h:'Order No',f:r=>esc(r.k)},{h:'Vendor',f:r=>esc(r.o.vendor)},{h:'Order date',f:r=>dstr(r.o.od)},{h:'Valid To',f:r=>dstr(r.o.due)},{h:'Ordered',n:1,f:r=>fmt(r.ord)},{h:'Received',n:1,f:r=>fmt(r.rec)},
+  {h:'Pending',n:1,f:r=>fmt(M(r).pend)},{h:'Fill %',n:1,f:r=>pf(M(r).fill)},{h:'Last GRC',f:r=>dstr(r.last)},{h:'Status',f:st}],os,15);
+ const un=agg(BK.filter(b=>!b.mapped),b=>b.ik).sort(byOrd);
+ tbl('u',[{h:'Division',f:r=>esc(r.b.div)},{h:'Section',f:r=>esc(r.b.sec)},{h:'Department',f:r=>esc(r.b.dep)},{h:'Brand',f:r=>esc(r.b.brand)},{h:'Orders',n:1,f:r=>r.orders.size},{h:'Ordered',n:1,f:r=>fmt(r.ord)},{h:'Received',n:1,f:r=>fmt(r.rec)}],un,15);
+ show(view)}
+const TABS=[['summary','Summary'],['vendor','Vendor wise'],['dept','Department wise'],['mer','Merchandiser / WH'],['ord','Order wise'],['unm','Not in Item Master']];
+function show(v){view=v;document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
+ $('tabs').innerHTML=TABS.map(t=>`<button class="btn ${t[0]===v?'on':''}" onclick="show('${t[0]}')">${t[1]}</button>`).join('')}
+
+/* ---------- exports ---------- */
+const flat=(l,kf,label)=>agg(l,kf).sort(byOrd).map(r=>{const m=M(r);return{[label]:r.k,Orders:r.orders.size,Ordered:Math.round(r.ord),Received:Math.round(r.rec),Pending:Math.round(m.pend),'Fill %':+m.fill.toFixed(1),Overdue:Math.round(r.over),Returns:Math.round(r.ret),'On-time %':m.ont==null?'':+m.ont.toFixed(1),'Avg/day':Math.round(m.avg),'Current/day (7d)':Math.round(m.cur),'Days to finish':m.eta??''}});
+function xls(){const wb=XLSX.utils.book_new(),add=(n,r)=>XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(r),n);
+ add('Summary',flat(F,()=>'Total','Scope'));add('Vendor',flat(F,b=>b.o.vendor,'Vendor'));add('Department',flat(F,b=>b.rdep,'Department'));
+ add('Dept x Vendor',flat(F,b=>b.rdep+' | '+b.o.vendor,'Department | Vendor'));add('Merchandiser x Vendor',flat(F,b=>b.mer+' | '+b.o.vendor,'Merchandiser | Vendor'));
+ add('WH Head',flat(F,b=>b.wh,'WH Head'));add('Brand',flat(F,b=>b.rbrand,'Brand'));add('Season',flat(F,b=>b.season,'Season'));
+ add('Orders',agg(F,b=>b.o.no).sort(byOrd).map(r=>({'Order No':r.k,Vendor:r.o.vendor,'Order date':dstr(r.o.od),'Valid To':dstr(r.o.due),Ordered:Math.round(r.ord),Received:Math.round(r.rec),Pending:Math.round(M(r).pend),'Last GRC':dstr(r.last)})));
+ XLSX.writeFile(wb,'Sourcing_Report_'+dstr(maxD)+'.xlsx')}
+function unmXls(){const r=agg(BK.filter(b=>!b.mapped),b=>b.ik).map(a=>({Unique:[a.b.div,a.b.sec,a.b.dep,a.b.brand].join('-'),Division:a.b.div,Section:a.b.sec,Dept:a.b.dep,Brand:a.b.brand,'Rev Sec':'','Rev Dept':'','Rev Brand':'',Merchandiser:'','WH Head':''}));
+ const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(r),'Item Master');XLSX.writeFile(wb,'Item_master_new_items.xlsx')}
+function pdf(){show('summary');document.body.classList.add('print-summary');setTimeout(()=>window.print(),100)}
+window.onafterprint=()=>document.body.classList.remove('print-summary');
+function ppt(){const T=tot(F),m=M(T),p=new PptxGenJS();p.layout='LAYOUT_WIDE';const s=p.addSlide(),ink='0B2014';
+ s.addText('Otto Clothing Pvt Ltd – PO vs GRC Sourcing Summary',{x:.4,y:.15,w:12.5,h:.5,fontFace:'Cambria',bold:true,fontSize:22,color:ink});
+ s.addShape(p.ShapeType.rect,{x:.4,y:.72,w:12.5,h:.05,fill:{color:'F8A51A'},line:{color:'F8A51A'}});
+ s.addText(`Season: ${$('fSeason').value||'All'}   |   GRC up to ${dstr(maxD)}`,{x:.4,y:.8,w:12.5,h:.3,fontFace:'Cambria',fontSize:11,color:'5F6B7A'});
+ [['Ordered',fmt(T.ord)],['Received',fmt(T.rec)],['Pending',fmt(m.pend)],['Fill %',pf(m.fill)],['On-time',m.ont==null?'-':pf(m.ont)],['Avg/day',fmt(m.avg)],['Current/day',fmt(m.cur)]].forEach((x,i)=>
+  s.addText([{text:x[0],options:{fontSize:10,breakLine:true}},{text:x[1],options:{fontSize:18,bold:true}}],{x:.4+i*1.79,y:1.15,w:1.7,h:.8,align:'center',fontFace:'Cambria',color:ink,fill:{color:'FFF3DC'}}));
+ const hd=['Vendor','Ordered','Received','Pending','Fill %','Avg/day','Current/day'].map(t=>({text:t,options:{bold:true,fill:{color:'F8A51A'},color:ink,fontSize:10}}));
+ const rows=agg(F,b=>b.o.vendor).sort(byOrd).slice(0,12).map(r=>{const q=M(r);return[r.k,fmt(r.ord),fmt(r.rec),fmt(q.pend),pf(q.fill),fmt(q.avg),fmt(q.cur)].map((t,i)=>({text:t,options:{fontSize:10,align:i?'right':'left'}}))});
+ s.addTable([hd,...rows],{x:.4,y:2.15,w:12.5,colW:[4.4,1.35,1.35,1.35,1.2,1.4,1.45],fontFace:'Cambria',color:ink,border:{type:'solid',color:'DCE2EA',pt:.5}});
+ p.writeFile({fileName:'Sourcing_Summary_'+dstr(maxD)+'.pptx'})}
+show('summary');autoload();
+</script></body></html>
